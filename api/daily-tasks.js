@@ -183,11 +183,6 @@ export default async function handler(req, res) {
                   <h3 style="color:#0f2b4c;margin-top:24px;">Your stay</h3>
                   ${pricingHtml}
 
-                  <p style="font-size:14px; color:#666; font-style:italic; margin-top:12px;">
-                    The total cost is calculated based on the number and type of guests you entered when making the initial booking. 
-                    If more or less people are coming, please add or subtract their costs to the calculation.
-                  </p>
-
                   <p style="margin-top:18px;">
                     If you haven't done so already, please ensure your balance is transferred before arrival:
                   </p>

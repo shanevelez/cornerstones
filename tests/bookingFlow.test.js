@@ -89,6 +89,7 @@ test('new requests and legacy pending bookings agree with confirmation and remin
   assert.equal(reminder.code,200);
   assert.equal(sent.length,2);
   for (const email of sent) {
+    assert.doesNotMatch(email.html, /total cost is calculated based on|add or subtract their costs/i);
     assert.match(email.html,/Peak: 1 × £90\/night/);
     assert.match(email.html,/Off-peak: 1 × £60\/night/);
     assert.match(email.html,/Cleaning charge: £100/);
