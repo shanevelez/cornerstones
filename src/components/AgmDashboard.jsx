@@ -1,3 +1,4 @@
+import { accommodationCharge, bookingNights, guestsAged5Plus, hasOccupancySnapshot, nightlyAccommodationRate } from '../lib/bookingPricing.js';
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from 'recharts';
@@ -71,12 +72,17 @@ const [endDate, setEndDate] = useState(() => {
     const avgGrand = Math.round((totalGrandchildrenCount / activeCount) * 10) / 10;
     const avgYoung = Math.round((totalYoungCount / activeCount) * 10) / 10;
 
-    const derivedNightlyRate = Math.max((avgAdults * 40) + (avgGrand * 40) + (avgYoung * 12), 40);
+    const priced2027 = approvedBookings.filter(hasOccupancySnapshot);
+    const derivedNightlyRate = priced2027.length
+      ? priced2027.reduce((sum,b) => sum + accommodationCharge(b), 0) /
+        priced2027.reduce((sum,b) => sum + bookingNights(b.check_in, b.check_out), 0)
+      : Math.max((avgAdults * 40) + (avgGrand * 40) + (avgYoung * 12), 40);
 
     setAvgFootprint({
       adults: avgAdults,
       grandchildren: avgGrand,
       young: avgYoung,
+      uses2027Baseline: priced2027.length > 0,
       ratePerNight: Math.round(derivedNightlyRate)
     });
 
@@ -138,18 +144,19 @@ const [endDate, setEndDate] = useState(() => {
     approvedBookings.forEach(b => {
       let currentNight = new Date(b.check_in + 'T12:00:00');
       const endCheckOut = new Date(b.check_out + 'T12:00:00');
-      const totalGuests = (b.adults || 0) + (b.grandchildren_over21 || 0) + (b.children_16plus || 0) + (b.students || 0);
+      const totalGuests = guestsAged5Plus(b);
 
-      totalRevenue += (b.total_paid || 0);
-      if (b.family_member === true) familyRevenue += (b.total_paid || 0);
-      else standardRevenue += (b.total_paid || 0);
+      totalRevenue += Number(b.total_paid ?? 0);
+      if (b.family_member === true) familyRevenue += Number(b.total_paid ?? 0);
+      else standardRevenue += Number(b.total_paid ?? 0);
 
       const stayNights = Math.ceil((endCheckOut - currentNight) / (1000 * 60 * 60 * 24)) || 1;
       const cleanFee = b.breakdown?.cleaning || 40;
       const dynamicStayNightRate = Math.max(((b.total_paid || 0) - cleanFee) / stayNights, 0);
 
-      if (dynamicStayNightRate > highestNightRate) highestNightRate = dynamicStayNightRate;
-      if (dynamicStayNightRate < lowestNightRate) lowestNightRate = dynamicStayNightRate;
+      const nightlyRates = hasOccupancySnapshot(b) ? b.breakdown.lines.map(line => line.rate) : [dynamicStayNightRate];
+      highestNightRate = Math.max(highestNightRate, ...nightlyRates);
+      lowestNightRate = Math.min(lowestNightRate, ...nightlyRates);
 
       while (currentNight < endCheckOut) {
         const monthKey = currentNight.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
@@ -162,7 +169,7 @@ const [endDate, setEndDate] = useState(() => {
 
       const checkInMonthKey = new Date(b.check_in + 'T12:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
       if (monthsMap[checkInMonthKey]) {
-        monthsMap[checkInMonthKey].actualRevenue += (b.total_paid || 0);
+        monthsMap[checkInMonthKey].actualRevenue += Number(b.total_paid ?? 0);
       }
     });
 
@@ -181,7 +188,7 @@ const [endDate, setEndDate] = useState(() => {
       while (currentNight < endCheckOut) {
         const dateStr = currentNight.toISOString().split('T')[0];
         if (!approvedNightsSet.has(dateStr)) {
-          cancellationLoss += nightlyValueLost;
+          cancellationLoss += nightlyAccommodationRate(b, dateStr) ?? nightlyValueLost;
         }
         currentNight.setDate(currentNight.getDate() + 1);
       }
@@ -340,7 +347,7 @@ const [endDate, setEndDate] = useState(() => {
             </div>
           </div>
           <p className="text-xs text-gray-500 mt-4 leading-relaxed bg-gray-50 p-3 rounded border border-gray-100">
-            <strong>Calculation Insight:</strong> Vacancy loss tracks opportunity cost based on an average booking profile of <strong>{avgFootprint.adults} Adults</strong>, setting a baseline of <strong>£{avgFootprint.ratePerNight}/night</strong>. The <em>Lost to Cancellations</em> card isolates nights explicitly dropped by group cancellations that were never filled by subsequent approved stays.
+            <strong>Calculation Insight:</strong> Vacancy loss tracks opportunity cost based on {avgFootprint.uses2027Baseline ? 'the average 2027 accommodation price per night' : <>an average booking profile of <strong>{avgFootprint.adults} Adults</strong></>}, setting a baseline of <strong>£{avgFootprint.ratePerNight}/night</strong>. The <em>Lost to Cancellations</em> card isolates nights explicitly dropped by group cancellations that were never filled by subsequent approved stays.
           </p>
         </div>
       </div>

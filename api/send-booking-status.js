@@ -1,3 +1,5 @@
+import { bookingPricingEmail } from '../lib/bookingPricingEmail.js';
+import { formatGBP } from '../src/lib/bookingPricing.js';
 import { Resend } from 'resend';
 import { createClient } from '@supabase/supabase-js';
 
@@ -29,80 +31,17 @@ export default async function handler(req, res) {
 
     const { guest_name, guest_email, check_in, check_out, id: booking_id, cancel_token } = booking;
   
-    // ---- 2️⃣ Pricing & Dynamic Calculation Logic (Normalized to Noon) ----
-    const start = new Date(check_in + 'T12:00:00');
-    const end = new Date(check_out + 'T12:00:00');
-    const nights = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) || 1;
-    
     const isFamily = booking.family_member === true;
-
-    // 🆕 FIXED: Pull all rows for the classification and filter cleanly via JS to bypass the broken string parser
-    const { data: rateRecords, error: ratesError } = await supabase
-      .from('rates')
-      .select('guest_type, rate_per_night, start_date, end_date')
-      .eq('is_family', isFamily);
-
-    if (ratesError || !rateRecords || rateRecords.length === 0) {
-      throw new Error('Failed to find active configuration records.');
-    }
-
-    // Isolate the active rows using local date string configurations
-    const activeRates = rateRecords.filter(r => {
-      const startValid = r.start_date <= check_in;
-      const endValid = !r.end_date || r.end_date >= check_in;
-      return startValid && endValid;
-    });
-
-    // Map rows to clean lookup keys
-    const rateMap = activeRates.reduce((acc, r) => {
-      acc[r.guest_type] = Number(r.rate_per_night);
-      return acc;
-    }, {});
-
-    const adultRate = rateMap['adult'] ?? (isFamily ? 32 : 40);
-    const grandChildRate = rateMap['grandchild_over21'] ?? (isFamily ? 25 : 40);
-    const youngPersonRate = rateMap['young_person'] ?? 12;
-    const CLEANING_FEE = rateMap['cleaning'] ?? 40;
-
-    const adultTotal = (booking.adults || 0) * adultRate * nights;
-    const grandChildTotal = (booking.grandchildren_over21 || 0) * grandChildRate * nights;
-    const youngTotal = ((booking.children_16plus || 0) + (booking.students || 0)) * youngPersonRate * nights;
-    const finalBalance = adultTotal + grandChildTotal + youngTotal + CLEANING_FEE;
-
-    // Save the calculation snapshot right into the booking row forever
-    if (status === 'approved') {
-      await supabase
-        .from('bookings')
-        .update({
-          total_paid: finalBalance,
-          breakdown: {
-            adults: { count: booking.adults || 0, rate: adultRate, total: adultTotal },
-            grandchildren: { count: booking.grandchildren_over21 || 0, rate: grandChildRate, total: grandChildTotal },
-            young: { count: ((booking.children_16plus || 0) + (booking.students || 0)), rate: youngPersonRate, total: youngTotal },
-            cleaning: CLEANING_FEE
-          }
-        })
-        .eq('id', bookingId);
-    }
 
     const checkInYear = new Date(check_in + 'T12:00:00').getFullYear();
     const bookingNumber = `${checkInYear}${String(booking_id).padStart(2, '0')}`;
-
-    const pricingHtml = `
-      <ul style="margin-left:20px; color:#333;">
-        <li>Adults (21+): ${booking.adults || 0} x £${adultRate} per night</li>
-        ${booking.grandchildren_over21 > 0 ? `<li>Grandchildren (21+): ${booking.grandchildren_over21} x £${grandChildRate} per night</li>` : ''}
-        ${((booking.children_16plus || 0) + (booking.students || 0)) > 0 ? `<li>16+ / Students: ${((booking.children_16plus || 0) + (booking.students || 0))} x £${youngPersonRate} per night</li>` : ''}
-        <li>Cleaning charge: £${CLEANING_FEE}</li>
-        <li style="margin-top:10px; list-style:none;"><strong>Total for ${nights} nights: £${finalBalance}</strong></li>
-      </ul>
-    `;
 
     // ---- 3️⃣ Build email HTML based on status ----
     let subject = '';
     let html = '';
 
     if (status === 'approved') {
+      const pricingHtml = bookingPricingEmail(booking);
       subject = 'Your Cornerstones Booking Confirmation';
       html = `
         <div style="font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f9f9f9;padding:32px;">
@@ -135,7 +74,7 @@ export default async function handler(req, res) {
                   </tr>
                   <tr>
                     <td style="padding:8px;border:1px solid #ddd;"><strong>Total Balance</strong></td>
-                    <td style="padding:8px;border:1px solid #ddd;"><strong>£${finalBalance}</strong></td>
+                    <td style="padding:8px;border:1px solid #ddd;"><strong>${formatGBP(booking.total_paid)}</strong></td>
                   </tr>
                 </table>
 

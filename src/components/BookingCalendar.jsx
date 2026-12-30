@@ -4,7 +4,8 @@ import "react-day-picker/style.css"
 import "./booking-calendar.css"
 
 // Manually advance this when bookings for the next calendar year should open
-const MAX_BOOKING_YEAR = 2027
+const LAST_NIGHT = new Date(2027, 11, 31);
+const FINAL_CHECKOUT = addDays(LAST_NIGHT, 1);
 
 // normalize to date-only (no time)
 const dateOnly = (d) =>
@@ -27,7 +28,7 @@ const expandInteriorDays = (booking) => {
   return days
 }
 
-function BookingCalendar({ range, onChange, bookings = [], ...props }) {
+function BookingCalendar({ range, onChange, bookings = [], allowFinalCheckout = Boolean(range?.from && !range.to), ...props }) {
   // build modifier day sets
   const bookedMiddle = bookings.flatMap(expandInteriorDays) // fully blocked inside
   const bookedStart = bookings.map((b) => dateOnly(b.from)) // checkout-only
@@ -47,7 +48,7 @@ function BookingCalendar({ range, onChange, bookings = [], ...props }) {
       numberOfMonths={1}
       showOutsideDays
       disabled={(day) =>
-        day.getFullYear() > MAX_BOOKING_YEAR ||
+        isBefore(allowFinalCheckout ? FINAL_CHECKOUT : LAST_NIGHT, day) ||
         bookedMiddle.some((d) => sameDay(d, day)) ||
         bookedEdge.some((d) => sameDay(d, day))
       }

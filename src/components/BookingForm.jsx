@@ -1,3 +1,4 @@
+import { includes2027, usesOccupancyTariff, validGuestCount } from "../lib/bookingPricing.js";
 import { useRef, useState, useEffect } from "react";
 import { format, differenceInCalendarDays } from "date-fns";
 import { enGB } from "date-fns/locale";
@@ -42,7 +43,8 @@ function BookingForm() {
     grandchildren_over21: "",
     children_16plus: "",
     students: "",
-    family_member: false,
+    guests_aged_5_plus: "",
+    family_member: null,
   });
 
   const [bookings, setBookings] = useState([]);
@@ -60,8 +62,8 @@ function BookingForm() {
       }
 
       const formatted = data.map((b) => ({
-        from: new Date(b.check_in),
-        to: new Date(b.check_out),
+        from: new Date(b.check_in + 'T12:00:00'),
+        to: new Date(b.check_out + 'T12:00:00'),
       }));
 
       setBookings(formatted);
@@ -135,7 +137,7 @@ function BookingForm() {
       if (type === "checkbox") return { ...prev, [name]: checked };
 
       if (
-        ["adults", "grandchildren_over21", "children_16plus", "students"].includes(
+        ["adults", "grandchildren_over21", "children_16plus", "students", "guests_aged_5_plus"].includes(
           name
         )
       ) {
@@ -166,11 +168,12 @@ const handleSubmit = async (e) => {
     const payload = {
       check_in: format(range.from, "yyyy-MM-dd"),
       check_out: format(range.to, "yyyy-MM-dd"),
-      ...formData,
-      adults: Number(formData.adults || 0),
-      grandchildren_over21: Number(formData.grandchildren_over21 || 0),
-      children_16plus: Number(formData.children_16plus || 0),
-      students: Number(formData.students || 0),
+      guest_name: formData.guest_name, guest_email: formData.guest_email, family_member: formData.family_member,
+      ...(legacyNights ? {
+        adults: Number(formData.adults), grandchildren_over21: Number(formData.grandchildren_over21),
+        children_16plus: Number(formData.children_16plus), students: Number(formData.students),
+      } : {}),
+      guests_aged_5_plus: newTariff ? Number(formData.guests_aged_5_plus) : undefined,
     };
 
     const res = await fetch(`${API_BASE}/bookings`, {
@@ -196,7 +199,8 @@ setBookings((prev) => [
       grandchildren_over21: "",
       children_16plus: "",
       students: "",
-      family_member: false,
+      guests_aged_5_plus: "",
+      family_member: null,
     });
     setRange({ from: undefined, to: undefined });
   } catch (err) {
@@ -207,10 +211,12 @@ setBookings((prev) => [
   }
 };
 
-  const totalGuests = Number(formData.adults || 0) + 
-                      Number(formData.grandchildren_over21 || 0) + 
-                      Number(formData.children_16plus || 0) + 
-                      Number(formData.students || 0);
+  const checkIn = range.from && format(range.from, "yyyy-MM-dd");
+  const checkOut = range.to && format(range.to, "yyyy-MM-dd");
+  const newTariff = !!(checkIn && checkOut && includes2027(checkIn, checkOut));
+  const legacyNights = !!checkIn && !usesOccupancyTariff(checkIn);
+  const guests = Number(formData.guests_aged_5_plus);
+  const validGuests = !newTariff || validGuestCount(guests);
 
   return (
     <section id="booking" className="max-w-3xl mx-auto w-full py-16 px-6">
@@ -345,12 +351,13 @@ setBookings((prev) => [
 
         {showDetails && (
           <div className="space-y-4" ref={detailsRef}>
-            <div className="bg-blue-50 border-l-4 border-blue-400 p-4 mb-6">
+            {legacyNights && <div className="bg-blue-50 border-l-4 border-blue-400 p-4 mb-6">
               <p className="text-sm text-blue-700">
                 <strong>Important:</strong> Please count each person <strong>only once</strong>. 
                 For example, a student should be counted under "Students" but <strong>not</strong> under "Adults."
               </p>
-            </div>
+            </div>}
+            {legacyNights && newTariff && <p>For this New Year stay, enter the legacy categories for the 2026 nights and the age-5+ total for the 2027 nights.</p>}
 
             <div>
               <label className="block font-sans text-sm mb-1">Name</label>
@@ -378,6 +385,31 @@ setBookings((prev) => [
               />
             </div>
 
+            {newTariff && (
+              <div>
+                <label htmlFor="guests-aged-5-plus" className="block font-sans text-sm mb-1 font-semibold">
+                  Number of guests aged 5 or over
+                </label>
+                <input
+                  id="guests-aged-5-plus"
+                  type="number"
+                  name="guests_aged_5_plus"
+                  min="1"
+                  step="1"
+                  required
+                  inputMode="numeric"
+                  aria-describedby="age-band-help"
+                  value={formData.guests_aged_5_plus}
+                  onChange={handleChange}
+                  className="w-full border rounded-md px-4 py-2"
+                />
+                <p id="age-band-help" className="mt-1 text-sm text-gray-600">
+                  Include children aged 5 and above. Do not include children under 5.
+                </p>
+              </div>
+            )}
+            {legacyNights && (
+              <>
             {/* Number fields */}
             <div>
               <label className="block font-sans text-sm mb-1">
@@ -443,33 +475,33 @@ setBookings((prev) => [
               />
             </div>
 
-            <div className="py-2 border-t border-gray-100 flex justify-between items-center">
-              <span className="font-semibold text-gray-700 text-sm">Total Guests:</span>
-              <span className="bg-gray-100 px-3 py-1 rounded-full font-bold text-primary">{totalGuests}</span>
-            </div>
+              </>
+            )}
 
-            <div>
-              <label className="block font-sans text-sm mb-1">
-                Are you a family member?
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  name="family_member"
-                  checked={formData.family_member}
-                  onChange={handleChange}
-                />
-                Family Member
-              </label>
-              <p className="text-xs text-gray-500 mt-1">
-                Leave unchecked if non-family.
-              </p>
-            </div>
+            <fieldset>
+              <legend className="font-sans text-sm mb-1">Are you a family member?</legend>
+              {[true, false].map(isFamily => (
+                <label key={String(isFamily)} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="family_member"
+                    value={String(isFamily)}
+                    checked={formData.family_member === isFamily}
+                    onChange={() => {
+                      setError("");
+                      setFormData(prev => ({ ...prev, family_member: isFamily }));
+                    }}
+                    required
+                  />
+                  {isFamily ? "Family" : "Non-family"}
+                </label>
+              ))}
+            </fieldset>
 
             <div className="flex justify-center">
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !nights || !validGuests || formData.family_member === null || isInvalid}
                 className="bg-primary text-white font-sans text-lg px-6 py-3 rounded-md shadow hover:bg-yellow-500 transition"
               >
                 {loading ? "Submitting..." : "Submit Booking"}

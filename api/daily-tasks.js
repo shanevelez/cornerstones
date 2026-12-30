@@ -1,3 +1,4 @@
+import { bookingPricingEmail } from '../lib/bookingPricingEmail.js';
 import { Resend } from 'resend';
 import { createClient } from '@supabase/supabase-js';
 
@@ -126,21 +127,6 @@ export default async function handler(req, res) {
 
       if (arrivingBookings && arrivingBookings.length > 0) {
         console.log('Arriving Bookings Raw Data:', JSON.stringify(arrivingBookings, null, 2));
-        console.log('Querying public.rates configuration rows...');
-        
-        const { data: rateRecords, error: ratesError } = await supabase
-          .from('rates')
-          .select('guest_type, rate_per_night, is_family, start_date, end_date');
-
-        if (ratesError) console.error('Supabase error fetching rate records:', ratesError);
-        console.log('Rate records database rows count:', rateRecords ? rateRecords.length : 0);
-
-        if (ratesError || !rateRecords) {
-          console.error('Task 2 Aborted: Crashing via throw rule due to missing configuration records.');
-          throw new Error('Failed to find active configuration records database rows.');
-        }
-        console.log('Rates Records Raw Data:', JSON.stringify(rateRecords, null, 2));
-
         const guestPromises = arrivingBookings.map((booking, idx) => {
           console.log(`Processing mapping logic for booking index [${idx}], ID: ${booking.id}, Guest: ${booking.guest_name}`);
           
@@ -148,8 +134,6 @@ export default async function handler(req, res) {
           const end = new Date(booking.check_out + 'T12:00:00');
           console.log(`Mapped ISO Date Objects - Start: ${start.toISOString()} | End: ${end.toISOString()}`);
           
-          const nights = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) || 1;
-          console.log(`Calculated nights duration parameter: ${nights}`);
           
           const checkInYear = start.getFullYear();
           const bookingNumber = `${checkInYear}${String(booking.id).padStart(2, '0')}`;
@@ -159,39 +143,7 @@ export default async function handler(req, res) {
           const finalBalance = booking.total_paid || 0;
           console.log(`Flags checked - isFamily: ${isFamily} | total_paid parsed balance: ${finalBalance}`);
 
-          console.log(`Filtering active rate matrix bounds for booking: "${booking.check_in}"...`);
-          const activeRates = rateRecords.filter((r, rIdx) => {
-            if (r.is_family !== isFamily) return false;
-            const startValid = r.start_date <= booking.check_in;
-            const endValid = !r.end_date || r.end_date >= booking.check_in;
-            const matchResult = startValid && endValid;
-            
-            console.log(`Rate row [${rIdx}] (${r.guest_type}) match debug -> startValid: ${startValid} (${r.start_date} <= ${booking.check_in}), endValid: ${endValid} (${r.end_date} >= ${booking.check_in}). Evaluates: ${matchResult}`);
-            return matchResult;
-          });
-          console.log(`Total matching configuration rules filtered down to memory: ${activeRates.length}`);
-
-          const rateMap = activeRates.reduce((acc, r) => {
-            acc[r.guest_type] = Number(r.rate_per_night);
-            return acc;
-          }, {});
-          console.log('Compiled runtime rateMap values:', JSON.stringify(rateMap));
-
-          const adultRate = rateMap['adult'] ?? (isFamily ? 32 : 40);
-          const grandChildRate = rateMap['grandchild_over21'] ?? (isFamily ? 25 : 40);
-          const youngPersonRate = rateMap['young_person'] ?? 12;
-          const CLEANING_FEE = rateMap['cleaning'] ?? 40;
-          console.log(`Fallback thresholds evaluated: adult=${adultRate}, grandchild=${grandChildRate}, young=${youngPersonRate}, cleaning=${CLEANING_FEE}`);
-
-          const pricingHtml = `
-            <ul style="margin-left:20px; color:#333;">
-              <li>Adults (21+): ${booking.adults || 0} x £${adultRate} per night</li>
-              ${booking.grandchildren_over21 > 0 ? `<li>Grandchildren (21+): ${booking.grandchildren_over21} x £${grandChildRate} per night</li>` : ''}
-              ${((booking.children_16plus || 0) + (booking.students || 0)) > 0 ? `<li>16+ / Students: ${((booking.children_16plus || 0) + (booking.students || 0))} x £${youngPersonRate} per night</li>` : ''}
-              <li>Cleaning charge: £${CLEANING_FEE}</li>
-              <li style="margin-top:10px; list-style:none;"><strong>Total for ${nights} nights: £${finalBalance}</strong></li>
-            </ul>
-          `;
+          const pricingHtml = bookingPricingEmail(booking);
 
           const html = `
           <div style="font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f9f9f9;padding:32px;">

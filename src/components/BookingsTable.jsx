@@ -1,3 +1,4 @@
+import { formatGBP, guestsAged5Plus, includes2027, quoteBooking, usesOccupancyTariff, hasOccupancySnapshot } from '../lib/bookingPricing.js';
 import { useEffect, useState, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import BookingCalendar from './BookingCalendar';
@@ -47,6 +48,8 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
   const [dateError, setDateError] = useState(''); 
 
   // LOCAL STATES FOR VISITOR COUNTS EDITING
+  const [editAge5Plus, setEditAge5Plus] = useState("");
+  const [legacyRates, setLegacyRates] = useState(null);
   const [editAdults, setEditAdults] = useState(0);
   const [editGrandchildren, setEditGrandchildren] = useState(0);
   const [editChildren16Plus, setEditChildren16Plus] = useState(0);
@@ -54,6 +57,23 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
 
   const hasOpenedFromDeepLink = useRef(false);
   const [familyOverride, setFamilyOverride] = useState(null);
+
+  const modern = !!selected && includes2027(selected.check_in, selected.check_out);
+  const legacy = !!selected && !usesOccupancyTariff(selected.check_in);
+  const mixedPending = modern && legacy && selected.status === 'pending';
+
+  useEffect(() => {
+    if (mixedPending) supabase.from('rates').select('*').order('start_date').then(({ data }) => setLegacyRates(data));
+  }, [mixedPending]);
+
+  let displayedTotal = selected?.total_paid;
+  if (modern && selected.status === 'pending') {
+    try {
+      displayedTotal = legacy && !legacyRates ? null : quoteBooking({
+        ...selected, family_member: familyOverride ?? selected.family_member,
+      }, legacyRates ?? []).total_paid;
+    } catch { displayedTotal = null; }
+  }
 
   // 1. Fetch User
   useEffect(() => {
@@ -154,10 +174,11 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
       setEditMode(mode);
       setDateError('');
       setEditRange({
-          from: new Date(selected.check_in),
-          to: new Date(selected.check_out)
+          from: new Date(selected.check_in + 'T12:00:00'),
+          to: new Date(selected.check_out + 'T12:00:00')
       });
       if (mode === 'guests') {
+          setEditAge5Plus(String(guestsAged5Plus(selected)));
           setEditAdults(selected.adults || 0);
           setEditGrandchildren(selected.grandchildren_over21 || 0);
           setEditChildren16Plus(selected.children_16plus || 0);
@@ -172,9 +193,9 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
       let proposedRange = { from: undefined, to: undefined };
 
       if (editMode === 'check_in') {
-          proposedRange = { from: clickDate, to: new Date(selected.check_out) };
+          proposedRange = { from: clickDate, to: new Date(selected.check_out + 'T12:00:00') };
       } else if (editMode === 'check_out') {
-          proposedRange = { from: new Date(selected.check_in), to: clickDate };
+          proposedRange = { from: new Date(selected.check_in + 'T12:00:00'), to: clickDate };
       }
 
       if (proposedRange.from >= proposedRange.to) {
@@ -200,12 +221,11 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
   const saveBookingModifications = async (type) => {
       setActionLoading(true);
 
-      const targetFrom = type === 'dates' ? editRange.from : new Date(selected.check_in);
-      const targetTo = type === 'dates' ? editRange.to : new Date(selected.check_out);
+      const targetFrom = type === 'dates' ? editRange.from : new Date(selected.check_in + 'T12:00:00');
+      const targetTo = type === 'dates' ? editRange.to : new Date(selected.check_out + 'T12:00:00');
       
       const checkInStr = formatLocalYMD(targetFrom);
       const checkOutStr = formatLocalYMD(targetTo);
-      const stayNights = Math.ceil((targetTo - targetFrom) / (1000 * 60 * 60 * 24)) || 1;
 
       const currentAdults = type === 'guests' ? editAdults : (selected.adults || 0);
       const currentGrandchildren = type === 'guests' ? editGrandchildren : (selected.grandchildren_over21 || 0);
@@ -213,49 +233,27 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
       const currentStudents = type === 'guests' ? editStudents : (selected.students || 0);
 
       try {
-        // 1. Fetch rows matching the booking's specific classification
-        const { data: rateRecords, error: rateError } = await supabase
-          .from('rates')
-          .select('*')
-          .eq('is_family', selected.family_member);
-
-        if (rateError || !rateRecords) throw new Error('Could not pull active configuration records.');
-
-        // 2. Filter records by checking if the booking check_in falls within the start/end window
-        const activeRates = rateRecords.filter(r => {
-          const startValid = r.start_date <= checkInStr;
-          const endValid = !r.end_date || r.end_date >= checkInStr;
-          return startValid && endValid;
-        });
-
-        // Map categories cleanly to match your exact table structure strings
-        const pricingMap = activeRates.reduce((acc, curr) => {
-          acc[curr.guest_type] = curr.rate_per_night;
-          return acc;
-        }, {});
-
-        const adultRate = pricingMap['adult'] ?? (selected.family_member ? 32 : 40);
-        const grandchildRate = pricingMap['grandchild_over21'] ?? (selected.family_member ? 25 : 40);
-        const youngRate = pricingMap['young_person'] ?? 12;
-        const cleanRate = pricingMap['cleaning'] ?? 40;
-
-        // 3. Perform math calculations
-        const adultsTotal = currentAdults * adultRate * stayNights;
-        const grandTotal = currentGrandchildren * grandchildRate * stayNights;
-        const youngTotal = (currentChildren16Plus + currentStudents) * youngRate * stayNights;
-        const newGrandTotalPaid = adultsTotal + grandTotal + youngTotal + cleanRate;
-
-        const updatedBreakdown = {
-          cleaning: cleanRate,
-          adults: { count: currentAdults, rate: adultRate, total: adultsTotal },
-          grandchildren: { count: currentGrandchildren, rate: grandchildRate, total: grandTotal },
-          young: { count: (currentChildren16Plus + currentStudents), rate: youngRate, total: youngTotal }
-        };
-
-        const updatePayload = {
-          total_paid: newGrandTotalPaid,
-          breakdown: updatedBreakdown
-        };
+        const targetModern = includes2027(checkInStr, checkOutStr);
+        const targetLegacy = !usesOccupancyTariff(checkInStr);
+        if (type === 'dates' && targetLegacy && hasOccupancySnapshot(selected) && !legacy) {
+          throw new Error('A stay moved into 2026 needs legacy guest counts. Please make a new request for those dates.');
+        }
+        if (type === 'dates' && targetModern && !modern) {
+          throw new Error('A stay moved into 2027 needs the age-5+ count. Please make a new request for those dates.');
+        }
+        let rateRecords = [];
+        if (targetLegacy) {
+          const { data, error } = await supabase.from('rates').select('*').eq('is_family', selected.family_member).order('start_date');
+          if (error || !data) throw new Error('Could not pull active configuration records.');
+          rateRecords = data;
+        }
+        const updatePayload = quoteBooking({
+          ...selected, check_in: checkInStr, check_out: checkOutStr,
+          adults: currentAdults, grandchildren_over21: currentGrandchildren,
+          children_16plus: currentChildren16Plus, students: currentStudents,
+          guests_aged_5_plus: targetModern && type === 'guests' ? Number(editAge5Plus) : undefined,
+        }, rateRecords);
+        const newGrandTotalPaid = updatePayload.total_paid;
 
         const auditChanges = {};
 
@@ -266,6 +264,11 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
           auditChanges.before = { check_in: selected.check_in, check_out: selected.check_out, total_paid: selected.total_paid };
           auditChanges.after = { check_in: checkInStr, check_out: checkOutStr, total_paid: newGrandTotalPaid };
         } else if (type === 'guests') {
+          if (targetModern) {
+            auditChanges.before = { guests_aged_5_plus: guestsAged5Plus(selected), total_paid: selected.total_paid };
+            auditChanges.after = { guests_aged_5_plus: updatePayload.breakdown.guestsAged5Plus, total_paid: newGrandTotalPaid };
+          }
+          if (targetLegacy) {
           updatePayload.adults = currentAdults;
           updatePayload.grandchildren_over21 = currentGrandchildren;
           updatePayload.children_16plus = currentChildren16Plus;
@@ -285,6 +288,11 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
             students: currentStudents,
             total_paid: newGrandTotalPaid
           };
+          if (targetModern) {
+            auditChanges.before.guests_aged_5_plus = guestsAged5Plus(selected);
+            auditChanges.after.guests_aged_5_plus = updatePayload.breakdown.guestsAged5Plus;
+          }
+          }
         }
 
         // 4. Update row transaction statement
@@ -438,7 +446,7 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
                     <div className="flex justify-between items-center">
                         <div className="flex gap-2">
                            <span className="font-semibold w-24">Check-in:</span>
-                           <span>{new Date(selected.check_in).toLocaleDateString('en-GB')}</span>
+                           <span>{new Date(selected.check_in + 'T12:00:00').toLocaleDateString('en-GB')}</span>
                         </div>
                         {['Admin', 'Approver'].includes(userRole) && selected.status !== 'cancelled' && (
                             <button onClick={() => startEditing('check_in')} className="text-sm text-blue-600 hover:underline">Edit</button>
@@ -447,7 +455,7 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
                     <div className="flex justify-between items-center">
                         <div className="flex gap-2">
                             <span className="font-semibold w-24">Check-out:</span>
-                            <span>{new Date(selected.check_out).toLocaleDateString('en-GB')}</span>
+                            <span>{new Date(selected.check_out + 'T12:00:00').toLocaleDateString('en-GB')}</span>
                         </div>
                         {['Admin', 'Approver'].includes(userRole) && selected.status !== 'cancelled' && (
                             <button onClick={() => startEditing('check_out')} className="text-sm text-blue-600 hover:underline">Edit</button>
@@ -458,7 +466,7 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
                     {userRole === 'Admin' && (
                       <div className="flex justify-between items-center pt-2 border-t border-gray-100 mt-2">
                           <span className="font-semibold text-sm text-gray-500">Current Computed Cost:</span>
-                          <span className="font-mono font-bold text-gray-900">£{selected.total_paid}</span>
+                          <span className="font-mono font-bold text-gray-900">{formatGBP(displayedTotal)}</span>
                       </div>
                     )}
                   </div>
@@ -470,10 +478,11 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
                     
                     <div className="scale-90 origin-top">
                         <BookingCalendar 
+                            allowFinalCheckout={editMode === "check_out"}
                             bookings={blockedRanges}
                             range={editRange} 
                             onChange={handleSingleDateSelect}
-                            defaultMonth={new Date(selected.check_in)} 
+                            defaultMonth={new Date(selected.check_in + 'T12:00:00')}
                         />
                     </div>
 
@@ -494,16 +503,25 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
                     {['Admin', 'Approver'].includes(userRole) && selected.status !== 'cancelled' && (
                       <button onClick={() => startEditing('guests')} className="absolute top-0 right-0 text-sm text-blue-600 hover:underline">Edit Occupants</button>
                     )}
+                    {modern && <p><span className="font-semibold">Guests aged 5+:</span> {guestsAged5Plus(selected)}</p>}
+                    {legacy && <>
                     <p><span className="font-semibold w-48 inline-block">Adults:</span> {selected.adults}</p>
                     <p><span className="font-semibold w-48 inline-block">Grandchildren over 21:</span> {selected.grandchildren_over21}</p>
                     <p><span className="font-semibold w-48 inline-block">Children 16 +:</span> {selected.children_16plus}</p>
                     <p><span className="font-semibold w-48 inline-block">Students:</span> {selected.students}</p>
+                    </>}
                   </div>
                 ) : (
                   <div className="bg-blue-50/40 p-4 rounded-md border border-blue-100 space-y-3">
                     <h5 className="font-bold text-primary text-sm uppercase tracking-wider">Modify Occupant Headcounts</h5>
                     
                     <div className="grid grid-cols-2 gap-4 items-center text-sm">
+                      {modern && <>
+                        <label htmlFor="edit-age-5-plus" className="font-semibold">Guests aged 5+:</label>
+                        <input id="edit-age-5-plus" type="number" min="1" step="1" value={editAge5Plus}
+                          onChange={e => setEditAge5Plus(e.target.value)} className="border p-1.5 bg-white rounded text-center w-20 shadow-sm" />
+                      </>}
+                      {legacy && <>
                       <label className="font-semibold">Adults:</label>
                       <input type="number" min="0" value={editAdults} onChange={(e) => setEditAdults(parseInt(e.target.value) || 0)} className="border p-1.5 bg-white rounded text-center w-20 shadow-sm" />
 
@@ -515,6 +533,7 @@ function BookingsTable({ deepLinkId, setDeepLinkId, userRole }) {
 
                       <label className="font-semibold">Students:</label>
                       <input type="number" min="0" value={editStudents} onChange={(e) => setEditStudents(parseInt(e.target.value) || 0)} className="border p-1.5 bg-white rounded text-center w-20 shadow-sm" />
+                      </>}
                     </div>
 
                     <div className="flex gap-2 justify-end pt-2">

@@ -1,3 +1,4 @@
+import { accommodationCharge, cleaningCharge, formatGBP } from '../lib/bookingPricing.js';
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient';
 
@@ -45,7 +46,7 @@ export default function BookkeeperReport() {
     
     const rows = filteredData.map(b => {
       const nights = Math.ceil((new Date(b.check_out) - new Date(b.check_in)) / (1000 * 60 * 60 * 24));
-      const guestTotal = (b.breakdown?.adults?.total || 0) + (b.breakdown?.grandchildren?.total || 0) + (b.breakdown?.young?.total || 0);
+      const guestTotal = accommodationCharge(b);
       
       return [
         b.id,
@@ -55,7 +56,7 @@ export default function BookkeeperReport() {
         nights,
         b.family_member ? 'Family' : 'Standard',
         guestTotal,
-        b.breakdown?.cleaning || 40,
+        cleaningCharge(b),
         b.total_paid
       ];
     });
@@ -130,7 +131,7 @@ export default function BookkeeperReport() {
           </thead>
           <tbody className="divide-y divide-gray-200">
             {filteredData.map(b => {
-              const guestTotal = (b.breakdown?.adults?.total || 0) + (b.breakdown?.grandchildren?.total || 0) + (b.breakdown?.young?.total || 0);
+              const guestTotal = accommodationCharge(b);
               return (
                 <tr key={b.id} className="hover:bg-gray-50/80">
                   <td className="px-5 py-3 font-medium text-gray-900">{b.guest_name}</td>
@@ -139,9 +140,9 @@ export default function BookkeeperReport() {
                       {b.family_member ? 'Family Core' : 'Standard Guest'}
                     </span>
                   </td>
-                  <td className="px-5 py-3 text-right font-mono text-gray-600">£{guestTotal}</td>
-                  <td className="px-5 py-3 text-right font-mono text-gray-600">£{b.breakdown?.cleaning || 40}</td>
-                  <td className="px-5 py-3 text-right font-mono font-semibold text-gray-900">£{b.total_paid}</td>
+                  <td className="px-5 py-3 text-right font-mono text-gray-600">{formatGBP(guestTotal)}</td>
+                  <td className="px-5 py-3 text-right font-mono text-gray-600">{formatGBP(cleaningCharge(b))}</td>
+                  <td className="px-5 py-3 text-right font-mono font-semibold text-gray-900">{formatGBP(b.total_paid)}</td>
                 </tr>
               );
             })}

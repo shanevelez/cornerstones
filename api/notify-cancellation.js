@@ -1,3 +1,4 @@
+import { guestsAged5Plus, includes2027 } from '../src/lib/bookingPricing.js';
 import { Resend } from 'resend';
 import { createClient } from '@supabase/supabase-js';
 
@@ -75,10 +76,12 @@ export default async function handler(req, res) {
             <tr><td style="padding:6px 0;"><strong>Email:</strong></td><td>${booking.guest_email}</td></tr>
             <tr><td style="padding:6px 0;"><strong>Check-in:</strong></td><td>${checkIn}</td></tr>
             <tr><td style="padding:6px 0;"><strong>Check-out:</strong></td><td>${checkOut}</td></tr>
+            ${includes2027(booking.check_in, booking.check_out) ? `
+            <tr><td style="padding:6px 0;"><strong>Guests aged 5+:</strong></td><td>${guestsAged5Plus(booking)}</td></tr>` : `
             <tr><td style="padding:6px 0;"><strong>Adults:</strong></td><td>${booking.adults}</td></tr>
             <tr><td style="padding:6px 0;"><strong>Grandchildren over 21:</strong></td><td>${booking.grandchildren_over21}</td></tr>
             <tr><td style="padding:6px 0;"><strong>Children 16+:</strong></td><td>${booking.children_16plus}</td></tr>
-            <tr><td style="padding:6px 0;"><strong>Students:</strong></td><td>${booking.students}</td></tr>
+            <tr><td style="padding:6px 0;"><strong>Students:</strong></td><td>${booking.students}</td></tr>`}
             <tr><td style="padding:6px 0;"><strong>Family Member:</strong></td><td>${booking.family_member ? 'Yes' : 'No'}</td></tr>
           </table>
 

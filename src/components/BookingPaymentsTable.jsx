@@ -1,3 +1,4 @@
+import { formatGBP, includes2027, usesOccupancyTariff, quoteBooking, pricingDetails } from '../lib/bookingPricing.js';
 import { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
 
@@ -7,7 +8,7 @@ function BookingPaymentsTable({ userRole }) {
   const [sortDir, setSortDir] = useState('asc');
   const [updatingId, setUpdatingId] = useState(null);
   const [paidFilter, setPaidFilter] = useState('unpaid');
-  const [rates, setRates] = useState([]); // 🆕 Storing current rates for pending fallbacks
+  const [rates, setRates] = useState(null); // 🆕 Storing current rates for pending fallbacks
   
   // Modal State
   const [selectedBooking, setSelectedBooking] = useState(null);
@@ -17,106 +18,25 @@ function BookingPaymentsTable({ userRole }) {
   // 🆕 Fetch active rates for fallbacks on component mount
   useEffect(() => {
     const fetchRates = async () => {
-      const { data } = await supabase.from('rates').select('*');
+      const { data } = await supabase.from('rates').select('*').order('start_date');
       if (data) setRates(data);
     };
     fetchRates();
   }, []);
 
   // 💷 Pricing Logic Helper (Table View - Returns Total Only)
-  const calculateAmountDue = (booking) => {
-    if (!booking) return 0;
-    
-    // 🆕 PRO BUILD OPTIMIZATION: If the booking already has a snapshot total, use it!
-    if (booking.total_paid !== null && booking.total_paid !== undefined) {
-      return booking.total_paid;
-    }
-
-    const {
-      check_in,
-      check_out,
-      adults = 0,
-      grandchildren_over21 = 0,
-      children_16plus = 0,
-      students = 0,
-      family_member,
-    } = booking;
-
-    const start = new Date(check_in);
-    const end = new Date(check_out);
-    const nights = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)); 
-    if (nights <= 0) return 0;
-
-    // Build lookup from cached rates matching the check-in date window
-    const targetRates = rates.filter(r => 
-      r.is_family === !!family_member &&
-      r.start_date <= check_in &&
-      (!r.end_date || r.end_date >= check_in)
-    );
-
-    const rateMap = targetRates.reduce((acc, r) => {
-      acc[r.guest_type] = Number(r.rate_per_night);
-      return acc;
-    }, { adult: 40, grandchild_over21: 40, young_person: 12, cleaning: 40 }); // Hardcoded default fallback
-
-    let nightlyTotal = 0;
-    nightlyTotal += (adults * rateMap['adult']);
-    nightlyTotal += (grandchildren_over21 * rateMap['grandchild_over21']);
-    nightlyTotal += ((children_16plus + students) * rateMap['young_person']);
-
-    return (nightlyTotal * nights) + rateMap['cleaning'];
-  };
-
-  // 💷 Modal Breakdown Helper (Itemized List)
   const getBreakdownData = (booking) => {
     if (!booking) return null;
-
-    // 🆕 PRO BUILD OPTIMIZATION: Use historical snapshot if available
-    if (booking.breakdown) {
-      const lines = [];
-      if (booking.breakdown.adults?.count > 0) lines.push({ label: 'Adults', ...booking.breakdown.adults });
-      if (booking.breakdown.grandchildren?.count > 0) lines.push({ label: 'Grandchildren 21+', ...booking.breakdown.grandchildren });
-      if (booking.breakdown.young?.count > 0) lines.push({ label: 'Children 16+ / Students', ...booking.breakdown.young });
-      
-      const start = new Date(booking.check_in);
-      const end = new Date(booking.check_out);
-      const nights = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)); 
-
-      return {
-        lines,
-        nights,
-        total: booking.total_paid
-      };
+    const isPending = booking.status?.toLowerCase() === 'pending';
+    try {
+      if (isPending && (includes2027(booking.check_in, booking.check_out) || booking.total_paid == null)) {
+        if (!usesOccupancyTariff(booking.check_in) && !rates) return null;
+        return pricingDetails({ ...booking, ...quoteBooking(booking, rates ?? []) });
+      }
+      return pricingDetails(booking);
+    } catch {
+      return null;
     }
-
-    // Fallback if booking is still pending and has no snapshot metadata yet
-    const { check_in, check_out, adults=0, grandchildren_over21=0, children_16plus=0, students=0, family_member } = booking;
-    const start = new Date(check_in);
-    const end = new Date(check_out);
-    const nights = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)); 
-    if (nights <= 0) return null;
-
-    const targetRates = rates.filter(r => 
-      r.is_family === !!family_member &&
-      r.start_date <= check_in &&
-      (!r.end_date || r.end_date >= check_in)
-    );
-
-    const rateMap = targetRates.reduce((acc, r) => {
-      acc[r.guest_type] = Number(r.rate_per_night);
-      return acc;
-    }, { adult: 40, grandchild_over21: 40, young_person: 12, cleaning: 40 });
-
-    const lines = [];
-    const labelSuff = family_member ? ' (Family)' : '';
-
-    if (adults > 0) lines.push({ label: `Adults${labelSuff}`, count: adults, rate: rateMap['adult'], total: adults * rateMap['adult'] * nights });
-    if (grandchildren_over21 > 0) lines.push({ label: `Grandchildren 21+${labelSuff}`, count: grandchildren_over21, rate: rateMap['grandchild_over21'], total: grandchildren_over21 * rateMap['grandchild_over21'] * nights });
-    
-    const young = children_16plus + students;
-    if (young > 0) lines.push({ label: `Children 16+ / Students${labelSuff}`, count: young, rate: rateMap['young_person'], total: young * rateMap['young_person'] * nights });
-
-    return { lines, nights, total: lines.reduce((acc, curr) => acc + curr.total, 0) + rateMap['cleaning'] };
   };
 
   const fetchPayments = async () => {
@@ -232,7 +152,7 @@ function BookingPaymentsTable({ userRole }) {
                     <div key={idx} className="flex justify-between text-sm">
                         <span>
                           {line.label} 
-                          <span className="text-gray-400 ml-1">({line.count} × £{line.rate} × {breakdownData.nights}n)</span>
+                          <span className="text-gray-400 ml-1">({line.calculation})</span>
                         </span>
                         <span className="font-mono text-gray-700">£{line.total}</span>
                     </div>
@@ -241,7 +161,7 @@ function BookingPaymentsTable({ userRole }) {
                 <div className="flex justify-between text-sm">
                     <span>Cleaning Fee</span>
                     <span className="font-mono text-gray-700">
-                      £{selectedBooking.bookings.breakdown?.cleaning || 40}
+                      {formatGBP(breakdownData.cleaning)}
                     </span>
                 </div>
               </div>
@@ -249,7 +169,7 @@ function BookingPaymentsTable({ userRole }) {
               {/* Total Footer */}
               <div className="border-t pt-3 mt-3 flex justify-between items-center bg-yellow-50 p-3 rounded-md">
                 <span className="font-bold text-lg text-primary">Total Due</span>
-                <span className="font-bold text-xl">£{breakdownData.total}</span>
+                <span className="font-bold text-xl">{formatGBP(breakdownData.total)}</span>
               </div>
               
               {/* Close Button */}
@@ -334,7 +254,7 @@ function BookingPaymentsTable({ userRole }) {
                 <td className="px-4 py-2">{new Date(r.bookings.check_in).toLocaleDateString('en-GB')}</td>
                 <td className="px-4 py-2">{new Date(r.bookings.check_out).toLocaleDateString('en-GB')}</td>
                 <td className="px-4 py-2 text-right font-medium">
-                  £{calculateAmountDue(r.bookings).toLocaleString()}
+                  {formatGBP(getBreakdownData(r.bookings)?.total)}
                 </td>
                 <td className="px-4 py-2 text-center">
                   {canEdit ? (

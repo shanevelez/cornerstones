@@ -1,3 +1,5 @@
+import { bookingPriceForSave } from '../lib/bookingPriceForSave.js';
+import { BookingPricingError } from '../src/lib/bookingPricing.js';
 import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
@@ -42,13 +44,22 @@ export default async function handler(req, res) {
     try {
       await client.query('BEGIN');
 
-      const update = `
-        UPDATE bookings
-        SET status = $1
-        WHERE id = $2
-        RETURNING *;
-      `;
-      const { rows: updated } = await client.query(update, [action, booking_id]);
+      // Calculate and save the approved price with the status, before the email is sent.
+      const { rows: [booking] } = await client.query(
+        'SELECT *, check_in::text AS check_in, check_out::text AS check_out FROM bookings WHERE id = $1 FOR UPDATE',
+        [booking_id],
+      );
+      if (!booking) throw new Error('Booking not found.');
+      let updated;
+      if (action === 'approved' && booking.status === 'pending') {
+        const price = await bookingPriceForSave(client, booking);
+        ({ rows: updated } = await client.query(
+          'UPDATE bookings SET status=$1,total_paid=$2,breakdown=$3 WHERE id=$4 RETURNING *',
+          [action, price.total_paid, price.breakdown, booking_id],
+        ));
+      } else {
+        ({ rows: updated } = await client.query('UPDATE bookings SET status=$1 WHERE id=$2 RETURNING *', [action, booking_id]));
+      }
       if (!updated.length) throw new Error('Booking not found.');
 
       const insert = `
@@ -88,6 +99,7 @@ export default async function handler(req, res) {
       });
     } catch (txErr) {
       await client.query('ROLLBACK');
+      if (txErr instanceof BookingPricingError) return res.status(400).json({ error: txErr.message });
       res.status(500).json({ error: 'Failed to record approval.' });
     } finally {
       client.release();
